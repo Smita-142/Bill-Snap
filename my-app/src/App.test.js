@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
+import { validatePassword } from './AuthPage';
 jest.mock('./lib/supabase', () => ({ supabase: null }));
 
 beforeEach(() => {
@@ -334,4 +335,45 @@ test('explains denied camera access and falls back to the device camera picker',
   expect(await screen.findByRole('alert')).toHaveTextContent(/camera access was denied/i);
   expect(picker).toHaveBeenCalled();
   picker.mockRestore();
+});
+
+test('validates password requirements correctly', () => {
+  expect(validatePassword('').isValid).toBe(false);
+  expect(validatePassword('short').isValid).toBe(false);
+  expect(validatePassword('alllowercase1').isValid).toBe(false);
+  expect(validatePassword('ALLUPPERCASE1').isValid).toBe(false);
+  expect(validatePassword('NoNumbersHere').isValid).toBe(false);
+  expect(validatePassword('ValidPass123').isValid).toBe(true);
+  expect(validatePassword('P@ssword2026').isValid).toBe(true);
+});
+
+test('renders dedicated email verification route', async () => {
+  window.history.replaceState({}, '', '/verify-email');
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: /verify your email/i })).toBeInTheDocument();
+  expect(screen.getByPlaceholderText(/123456/i)).toBeInTheDocument();
+});
+
+test('renders dedicated forgot password route', async () => {
+  window.history.replaceState({}, '', '/forgot-password');
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: /reset your password/i })).toBeInTheDocument();
+  expect(screen.getByPlaceholderText(/name@example\.com/i)).toBeInTheDocument();
+});
+
+test('renders dedicated reset password route', async () => {
+  window.history.replaceState({}, '', '/reset-password');
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: /set a new password/i })).toBeInTheDocument();
+});
+
+test('shows password mismatch warning on registration form', async () => {
+  window.history.replaceState({}, '', '/signup');
+  render(<App />);
+
+  const passwordInputs = screen.getAllByPlaceholderText(/••••••••••••/i);
+  fireEvent.change(passwordInputs[0], { target: { value: 'Secret123' } });
+  fireEvent.change(passwordInputs[1], { target: { value: 'Secret456' } });
+
+  expect(await screen.findByText(/passwords do not match/i)).toBeInTheDocument();
 });

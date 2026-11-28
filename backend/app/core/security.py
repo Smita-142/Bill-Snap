@@ -121,4 +121,11 @@ async def get_current_user(
     except (JWTError, KeyError, TypeError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Access token is invalid or expired.") from None
 
+    # Defense-in-depth: Reject unverified users if an unconfirmed email is present in claims
+    if claims.get("email") and "email_confirmed_at" in claims and claims["email_confirmed_at"] is None and claims.get("role") != "anon":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email address is not confirmed. Please verify your email before accessing Bill Snap APIs.",
+        )
+
     return AuthenticatedUser(id=user_id, email=claims.get("email"), claims=claims)

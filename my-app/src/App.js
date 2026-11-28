@@ -1,9 +1,9 @@
 import React, { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { BrowserRouter, Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity, ArchiveX as Trash2, ArrowDownRight, ArrowDownRight as TrendingDown, ArrowRight, ArrowUpRight, BarChart3, Bolt as Zap, Check, CheckCircle2,
-  ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Cloud, Download, Eye, Filter,
+  ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Cloud, Download, Eye, EyeOff, Filter,
   Globe2, Grid2X2, HeartPulse, Home, ImagePlus, Info, LayoutDashboard, List, LockKeyhole,
   Menu, MessageCircle, MoreHorizontal, Plus, Receipt, ScanLine, Search, Send, Settings,
   ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, CloudUpload, CircleUserRound as User,
@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import './App.css';
 import LandingPage from './LandingPage';
-import AuthPage from './AuthPage';
+import AuthPage, { PasswordRequirements, validatePassword } from './AuthPage';
 import { supabase } from './lib/supabase';
 
 const SpendingChart = lazy(() => import('./components/Charts').then(module => ({ default: module.SpendingChart })));
@@ -117,19 +117,27 @@ function AppProvider({ children }) {
   const [user, setUser] = useState(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [authInitialized, setAuthInitialized] = useState(!supabase);
 
   useEffect(() => { localStorage.removeItem('billsnap-bills'); }, []);
   useEffect(() => localStorage.setItem('billsnap-preferences', JSON.stringify(preferences)), [preferences]);
 
   useEffect(() => {
-    if (!supabase) return undefined;
+    if (!supabase) {
+      setAuthInitialized(true);
+      return undefined;
+    }
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session?.user) {
         setUser(session.user);
         setName(session.user.user_metadata?.full_name || session.user.user_metadata?.name || '');
         setEmail(session.user.email || '');
       }
-    }).catch(console.error);
+      setAuthInitialized(true);
+    }).catch(err => {
+      console.error(err);
+      setAuthInitialized(true);
+    });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.user) {
@@ -141,6 +149,7 @@ function AppProvider({ children }) {
         setName('');
         setEmail('');
       }
+      setAuthInitialized(true);
     });
 
     return () => subscription?.unsubscribe();
@@ -184,7 +193,7 @@ function AppProvider({ children }) {
     const timeout = window.setTimeout(() => setToast(''), 2800);
     return () => window.clearTimeout(timeout);
   }, [toast]);
-  const value = { bills, setBills, preferences, setPreferences, toast, setToast, pendingBill, setPendingBill, user, setUser, name, setName, email, setEmail };
+  const value = { bills, setBills, preferences, setPreferences, toast, setToast, pendingBill, setPendingBill, user, setUser, name, setName, email, setEmail, authInitialized };
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
 
@@ -260,15 +269,30 @@ function MobileNav() {
 
 function Layout() {
   const location = useLocation();
-  const { toast, setToast } = useApp();
+  const { toast, setToast, user, authInitialized } = useApp();
   useEffect(() => {
     const onToast = event => setToast(event.detail);
     window.addEventListener('billSnapToast', onToast);
     return () => window.removeEventListener('billSnapToast', onToast);
   }, [setToast]);
+
+  const authRoutes = ['/login', '/signup', '/verify-email', '/forgot-password', '/reset-password'];
+
   if (location.pathname === '/') return <LandingPage />;
-  if (location.pathname === '/login') return <AuthPage defaultSignup={false} />;
-  if (location.pathname === '/signup') return <AuthPage defaultSignup={true} />;
+  if (authRoutes.includes(location.pathname)) return <AuthPage defaultSignup={location.pathname === '/signup'} />;
+
+  // Protected route enforcement when Supabase is configured
+  if (supabase && authInitialized) {
+    const hasStoredToken = Boolean(getStoredAccessToken());
+    if (!user && !hasStoredToken) {
+      return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    }
+    // Block unverified email users from accessing protected workspace pages
+    if (user && user.email && !user.email_confirmed_at && user.app_metadata?.provider === 'email') {
+      return <Navigate to={`/verify-email?email=${encodeURIComponent(user.email)}`} replace />;
+    }
+  }
+
   return <div className="app-shell">
     <Sidebar />
     <div className="main-shell"><Topbar />
@@ -1014,6 +1038,187 @@ function AIChat() {
   </div>;
 }
 
+function ChangePasswordSection() {
+  const { setToast } = useApp() || {};
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const handleUpdate = async (e) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+
+    if (!supabase) {
+      setError('Authentication is not configured.');
+      return;
+    }
+
+    const { isValid } = validatePassword(newPassword);
+    if (!isValid) {
+      setError('New password must meet all security requirements.');
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match. Please re-enter.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (updateError) throw updateError;
+      setSuccess('Your password has been changed successfully.');
+      if (setToast) setToast('Password updated successfully.');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (err) {
+      setError(err.message || 'Could not update password. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleUpdate} style={{ display: 'grid', gap: '14px', maxWidth: '420px', marginTop: '14px' }}>
+      {error && (
+        <div style={{
+          background: 'rgba(239, 68, 68, 0.1)',
+          border: '1px solid rgba(239, 68, 68, 0.25)',
+          borderRadius: '8px',
+          padding: '10px 12px',
+          color: '#fca5a5',
+          fontSize: '11px',
+          lineHeight: 1.5,
+        }}>
+          {error}
+        </div>
+      )}
+
+      {success && (
+        <div style={{
+          background: 'rgba(52, 211, 153, 0.1)',
+          border: '1px solid rgba(52, 211, 153, 0.25)',
+          borderRadius: '8px',
+          padding: '10px 12px',
+          color: '#6ee7b7',
+          fontSize: '11px',
+          lineHeight: 1.5,
+        }}>
+          {success}
+        </div>
+      )}
+
+      <div>
+        <label style={{ display: 'block', fontSize: '11px', color: '#9ca3af', marginBottom: '4px' }}>
+          New password
+        </label>
+        <div style={{ position: 'relative' }}>
+          <input
+            type={showPassword ? 'text' : 'password'}
+            placeholder="••••••••••••"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            required
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              height: '38px',
+              padding: '0 32px 0 12px',
+              background: '#191c24',
+              border: '1px solid var(--border)',
+              borderRadius: '6px',
+              color: '#fff',
+              fontSize: '12px',
+            }}
+          />
+          <button
+            type="button"
+            aria-label={showPassword ? 'Hide password' : 'Show password'}
+            onClick={() => setShowPassword(!showPassword)}
+            style={{
+              position: 'absolute',
+              right: '8px',
+              top: '10px',
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              color: '#6b7280',
+            }}
+          >
+            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
+        <PasswordRequirements password={newPassword} showOnlyIfIncomplete />
+      </div>
+
+      <div>
+        <label style={{ display: 'block', fontSize: '11px', color: '#9ca3af', marginBottom: '4px' }}>
+          Confirm new password
+        </label>
+        <div style={{ position: 'relative' }}>
+          <input
+            type={showConfirmPassword ? 'text' : 'password'}
+            placeholder="••••••••••••"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            required
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              height: '38px',
+              padding: '0 32px 0 12px',
+              background: '#191c24',
+              border: confirmPassword && newPassword !== confirmPassword
+                ? '1px solid #ef4444'
+                : '1px solid var(--border)',
+              borderRadius: '6px',
+              color: '#fff',
+              fontSize: '12px',
+            }}
+          />
+          <button
+            type="button"
+            aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+            onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+            style={{
+              position: 'absolute',
+              right: '8px',
+              top: '10px',
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              color: '#6b7280',
+            }}
+          >
+            {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
+        {confirmPassword && newPassword !== confirmPassword && (
+          <div style={{ fontSize: '10px', color: '#f87171', marginTop: '3px' }}>
+            Passwords do not match.
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+        <Button type="submit" disabled={loading}>
+          {loading ? 'Updating…' : 'Update password'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function SettingsPage() {
   const { preferences, setPreferences, bills, setToast, name, setName, email, setEmail, user } = useApp();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1052,6 +1257,12 @@ function SettingsPage() {
           )}
         </div>
       </Panel>
+      {user && (
+        <Panel className="settings-section">
+          <SectionHeading title="Security & password" subtitle="Update your account login password." />
+          <ChangePasswordSection />
+        </Panel>
+      )}
       <Panel className="settings-section"><SectionHeading title="Your preferences" subtitle="A few things to make it feel familiar." /><div className="preference-row"><span className="preference-icon"><Globe2 size={17} /></span><span className="preference-copy"><strong>Language</strong><small>Choose the language you’re most comfortable with.</small></span><select value={preferences.language} onChange={event => update('language', event.target.value)}><option>English</option><option>Hindi</option><option>Marathi</option></select></div><div className="preference-row"><span className="preference-icon"><Wallet size={17} /></span><span className="preference-copy"><strong>Currency</strong><small>Your expense amounts are shown in Indian rupees.</small></span><select value={preferences.currency} onChange={event => update('currency', event.target.value)}><option value="INR">INR · ₹</option></select></div><div className="preference-row"><span className="preference-icon"><Sparkles size={17} /></span><span className="preference-copy"><strong>Appearance</strong><small>Dark mode, easy on the eyes.</small></span><span className="theme-chip">Dark <span>DEFAULT</span></span></div></Panel>
       <Panel className="settings-section"><SectionHeading title="Privacy & security" subtitle="A little transparency goes a long way." /><div className="security-banner"><span><LockKeyhole size={17} /></span><div><strong>Private by design</strong><p>This is a frontend-only demo. It does not provide production encryption or secure redaction.</p></div></div><div className="preference-row"><span className="preference-icon"><Cloud size={17} /></span><span className="preference-copy"><strong>Cloud sync</strong><small>Demo toggle only. No data will be uploaded.</small></span><button role="switch" aria-checked={preferences.cloudSync} className={`toggle ${preferences.cloudSync ? 'toggle-on' : ''}`} onClick={() => update('cloudSync', !preferences.cloudSync)}><i /></button></div><div className="preference-row"><span className="preference-icon"><Eye size={17} /></span><span className="preference-copy"><strong>Privacy-first previews</strong><small>Show the privacy review before bill details.</small></span><button role="switch" aria-checked={preferences.privacyMode} className={`toggle ${preferences.privacyMode ? 'toggle-on' : ''}`} onClick={() => update('privacyMode', !preferences.privacyMode)}><i /></button></div></Panel>
     </div><aside className="settings-side">    <Panel className="data-panel"><span className="data-icon"><Download size={18} /></span><h3>Your data belongs to you.</h3><p>Download a copy of your saved bills and preferences.</p><Button variant="secondary" icon={Download} onClick={exportData}>Export account data</Button><div className="data-divider" /><button className="danger-link" onClick={() => { localStorage.removeItem('billsnap-chat'); setToast('Chat history cleared on this device.'); }}><Trash2 size={14} /> Clear chat history</button></Panel><Panel className="delete-panel"><span className="delete-panel-icon"><Trash2 size={17} /></span><h3>Clear assistant history</h3><p>Remove the assistant conversation stored in this browser. Server bills are not affected.</p><button onClick={() => setConfirmDelete(true)}>Clear chat history <ArrowRight size={14} /></button></Panel><div className="settings-footnote"><ShieldCheck size={15} /><span>Preferences and assistant history are stored in this browser.</span></div></aside></div>
