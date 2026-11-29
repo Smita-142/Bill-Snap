@@ -377,3 +377,15 @@ test('shows password mismatch warning on registration form', async () => {
 
   expect(await screen.findByText(/passwords do not match/i)).toBeInTheDocument();
 });
+
+test('shows Forgot password button on Sign In page and opens Forgot Password screen on click', async () => {
+  window.history.replaceState({}, '', '/login');
+  render(<App />);
+
+  const forgotButton = await screen.findByRole('button', { name: /forgot password\?/i });
+  expect(forgotButton).toBeVisible();
+
+  fireEvent.click(forgotButton);
+  expect(await screen.findByRole('heading', { name: /reset your password/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /send recovery email/i })).toBeInTheDocument();
+});
