@@ -3,12 +3,38 @@ import App from './App';
 import { validatePassword } from './AuthPage';
 jest.mock('./lib/supabase', () => ({ supabase: null }));
 
+jest.mock('@flagsmith/flagsmith/react', () => ({
+  useFlagsmith: jest.fn(() => ({
+    identify: jest.fn(() => Promise.resolve()),
+    trackEvent: jest.fn(),
+    trackExposureEvent: jest.fn(),
+    eventsEnabled: true,
+    initialised: true,
+  })),
+  useFlags: jest.fn(() => ({
+    bill_privacy_flow: { enabled: true, value: 'control', variant: 'control', experiment: { inExperiment: true } },
+  })),
+  FlagsmithProvider: ({ children }) => children,
+}));
+
 beforeEach(() => {
   window.history.replaceState({}, '', '/');
   window.localStorage.clear();
   window.sessionStorage.clear();
   URL.createObjectURL = jest.fn(() => 'blob:test-image');
   URL.revokeObjectURL = jest.fn();
+  // Reset flagsmith mocks to control variant before each test
+  const flagsmithMock = jest.requireMock('@flagsmith/flagsmith/react');
+  flagsmithMock.useFlagsmith.mockReturnValue({
+    identify: jest.fn(() => Promise.resolve()),
+    trackEvent: jest.fn(),
+    trackExposureEvent: jest.fn(),
+    eventsEnabled: true,
+    initialised: true,
+  });
+  flagsmithMock.useFlags.mockReturnValue({
+    bill_privacy_flow: { enabled: true, value: 'control', variant: 'control', experiment: { inExperiment: true } },
+  });
 });
 
 async function renderDashboard() {
@@ -388,4 +414,85 @@ test('shows Forgot password button on Sign In page and opens Forgot Password scr
   fireEvent.click(forgotButton);
   expect(await screen.findByRole('heading', { name: /reset your password/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /send recovery email/i })).toBeInTheDocument();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// bill_privacy_flow experiment tests
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('shows guided review form for the guided_review experiment variant', async () => {
+  const flagsmithMock = jest.requireMock('@flagsmith/flagsmith/react');
+  flagsmithMock.useFlags.mockReturnValue({
+    bill_privacy_flow: { enabled: true, value: 'guided_review', variant: 'guided_review', experiment: { inExperiment: true } },
+  });
+  authenticate();
+  global.fetch = jest.fn((url) => {
+    if (url.endsWith('/api/bills/?page_size=100')) return Promise.resolve(response({ items: [] }));
+    if (url.endsWith('/api/bills/categories')) return Promise.resolve(response([{ id: 'cat-1', name: 'Groceries' }]));
+    if (url.endsWith('/api/scanner/ocr')) return Promise.resolve(response(billOCR()));
+    return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+  });
+  const { container } = await renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: /add a bill/i }));
+  fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] } });
+  fireEvent.click(screen.getByRole('button', { name: /analyze bill/i }));
+  expect(await screen.findByText(/guided review/i)).toBeInTheDocument();
+  expect(await screen.findByText(/let.s make sure everything looks right/i)).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /does everything look right/i })).not.toBeInTheDocument();
+  expect(screen.getByLabelText(/merchant name/i)).toHaveValue('Fresh Market');
+  expect(screen.getByLabelText(/total amount/i)).toHaveValue('125.50');
+  expect(screen.getByRole('button', { name: /confirm & save bill/i })).toBeInTheDocument();
+}, 15000);
+
+test('tracks experiment events by name only without sending bill data', async () => {
+  const mockTrackEvent = jest.fn();
+  const flagsmithMock = jest.requireMock('@flagsmith/flagsmith/react');
+  flagsmithMock.useFlagsmith.mockReturnValue({
+    identify: jest.fn(() => Promise.resolve()),
+    trackEvent: mockTrackEvent,
+    trackExposureEvent: jest.fn(),
+    eventsEnabled: true,
+    initialised: true,
+  });
+  authenticate();
+  global.fetch = jest.fn((url, options) => {
+    if (url.endsWith('/api/bills/?page_size=100')) return Promise.resolve(response({ items: [] }));
+    if (url.endsWith('/api/bills/categories')) return Promise.resolve(response([{ id: 'cat-1', name: 'Groceries' }]));
+    if (url.endsWith('/api/scanner/ocr')) return Promise.resolve(response(billOCR()));
+    if (url.endsWith('/api/bills/') && options && options.method === 'POST') return Promise.resolve(response({
+      id: 'bill-exp-1', merchant_name: 'Fresh Market', bill_date: '2025-03-16',
+      total_amount: '125.50', currency: 'INR', category_id: null, payment_method: null,
+      review_status: 'pending', overall_confidence: null,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [],
+    }));
+    return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+  });
+  const { container } = await renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: /add a bill/i }));
+  fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] } });
+  fireEvent.click(screen.getByRole('button', { name: /analyze bill/i }));
+  await screen.findByRole('heading', { name: /does everything look right/i });
+  fireEvent.click(screen.getByRole('button', { name: /confirm & save bill/i }));
+  await waitFor(() => expect(mockTrackEvent).toHaveBeenCalledWith('bill_saved_successfully'), { timeout: 10000 });
+  // All calls must be allowed event names only — no PII
+  const allowedEvents = ['bill_uploaded', 'extraction_completed', 'review_completed', 'bill_saved_successfully'];
+  mockTrackEvent.mock.calls.forEach(([eventName]) => {
+    expect(allowedEvents).toContain(eventName);
+    expect(eventName).not.toMatch(/market|fresh|125|INR|invoice|phone/i);
+  });
+  // bill_saved_successfully fires exactly once
+  expect(mockTrackEvent.mock.calls.filter(([n]) => n === 'bill_saved_successfully')).toHaveLength(1);
+}, 15000);
+
+test('creates and reuses a stable anonymous experiment ID in localStorage', () => {
+  const { getOrCreateExperimentId } = require('./hooks/useExperiment');
+  window.localStorage.clear();
+  const id1 = getOrCreateExperimentId(null);
+  const id2 = getOrCreateExperimentId(null);
+  expect(id1).toBe(id2);
+  expect(id1).toBeTruthy();
+  expect(id1.length).toBeGreaterThan(8);
+  // Authenticated user ID takes precedence over anonymous ID
+  const authId = getOrCreateExperimentId('user-abc-123');
+  expect(authId).toBe('user-abc-123');
 });

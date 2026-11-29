@@ -60,3 +60,21 @@ html,body{max-width:100%;overflow-x:clip;overscroll-behavior-x:none}.main-shell,
 .field-storage-note{margin:0;color:#888fa0;font-size:9px;line-height:1.5}
 .demo-auth-actions{display:flex;align-items:center;gap:12px;margin:12px 0;color:#969cad;font-size:10px}
 @media(max-width:600px){.demo-auth-actions{align-items:flex-start;flex-direction:column;gap:7px}}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   bill_privacy_flow experiment — Variant B (Guided Review) styles
+   These rules are only applied when variant === 'guided_review'.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.guided-review-panel .guided-section{margin-bottom:20px;padding:15px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.018)}
+.guided-section-label{display:flex;align-items:baseline;gap:8px;margin-bottom:12px;color:#c5c9d6;font-size:11px}
+.guided-step-number{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;background:rgba(167,139,250,.18);color:#c3b2ff;border-radius:5px;font-size:9px;font-weight:700;letter-spacing:.4px;flex:none}
+.guided-step-desc{color:#687080;font-weight:400}
+.guided-urgent-badge{display:inline-block;margin-left:6px;padding:1px 5px;background:rgba(251,113,133,.14);color:#fb7185;border-radius:3px;font-size:8px;font-weight:700;letter-spacing:.3px;vertical-align:middle}
+.guided-missing-banner{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;margin-bottom:12px;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.2);border-radius:7px;color:#a89060;font-size:10px;line-height:1.5}
+.guided-missing-banner p{margin:0}
+.guided-missing-banner strong{color:#d4a04c}
+.guided-secondary{margin:4px 0 16px}
+.guided-secondary-toggle{display:flex;align-items:center;gap:5px;padding:0;border:0;background:none;color:#687080;font-size:10px;cursor:pointer}
+.guided-secondary-toggle:hover{color:#a0a8b8}
+.guided-secondary-content{margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:7px;background:rgba(255,255,255,.013)}

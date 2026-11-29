@@ -13,6 +13,8 @@ import './App.css';
 import LandingPage from './LandingPage';
 import AuthPage, { PasswordRequirements, validatePassword } from './AuthPage';
 import { supabase } from './lib/supabase';
+import { useExperiment } from './hooks/useExperiment';
+import GuidedBillReview from './components/GuidedBillReview';
 
 const SpendingChart = lazy(() => import('./components/Charts').then(module => ({ default: module.SpendingChart })));
 const CategoryChart = lazy(() => import('./components/Charts').then(module => ({ default: module.CategoryChart })));
@@ -149,6 +151,7 @@ function AppProvider({ children }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [authInitialized, setAuthInitialized] = useState(!supabase);
+  const { variant, trackExperimentEvent } = useExperiment(user?.id);
 
   useEffect(() => { localStorage.removeItem('billsnap-bills'); }, []);
   useEffect(() => localStorage.setItem('billsnap-preferences', JSON.stringify(preferences)), [preferences]);
@@ -224,7 +227,7 @@ function AppProvider({ children }) {
     const timeout = window.setTimeout(() => setToast(''), 2800);
     return () => window.clearTimeout(timeout);
   }, [toast]);
-  const value = { bills, setBills, preferences, setPreferences, toast, setToast, pendingBill, setPendingBill, user, setUser, name, setName, email, setEmail, authInitialized };
+  const value = { bills, setBills, preferences, setPreferences, toast, setToast, pendingBill, setPendingBill, user, setUser, name, setName, email, setEmail, authInitialized, variant, trackExperimentEvent };
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
 
@@ -459,7 +462,7 @@ function ScanBill() {
   const cameraInputRef = useRef(null);
   const videoRef = useRef(null);
   const cameraStreamRef = useRef(null);
-  const { setPendingBill, setToast } = useApp();
+  const { setPendingBill, setToast, trackExperimentEvent } = useApp();
   const navigate = useNavigate();
   useEffect(() => {
     setPendingBill(null);
@@ -562,6 +565,7 @@ function ScanBill() {
         setWarning('OCR requires an authenticated session. Please sign in to analyze bills.');
         return;
       }
+      trackExperimentEvent('bill_uploaded');
       const runOcrRequest = async accessToken => {
         const formData = new FormData();
         formData.append('file', file);
@@ -602,6 +606,7 @@ function ScanBill() {
         return;
       }
       setPendingBill({ file, result });
+      trackExperimentEvent('extraction_completed');
       setToast('OCR complete. Review the detected details before saving.');
       navigate('/bill-details');
     } catch (error) {
@@ -716,7 +721,7 @@ function PrivacyReview() {
 }
 
 function BillDetails() {
-  const { pendingBill, setPendingBill, setBills, setToast } = useApp();
+  const { pendingBill, setPendingBill, setBills, setToast, variant, trackExperimentEvent } = useApp();
   const navigate = useNavigate();
   const [details, setDetails] = useState(null);
   const [backendCategories, setBackendCategories] = useState([]);
@@ -724,6 +729,7 @@ function BillDetails() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [ocrFields, setOcrFields] = useState({});
+  const savedRef = useRef(false);
   const result = pendingBill?.result;
   useEffect(() => {
     if (!pendingBill?.file || !result) {
@@ -759,6 +765,7 @@ function BillDetails() {
       });
     return () => controller.abort();
   }, [pendingBill]);
+  useEffect(() => { savedRef.current = false; }, [pendingBill]);
   const update = event => setDetails(previous => ({ ...previous, [event.target.name]: event.target.value }));
   const save = async event => {
     event.preventDefault();
@@ -768,6 +775,7 @@ function BillDetails() {
     }
     setSaving(true);
     setError('');
+    trackExperimentEvent('review_completed');
     const payload = {
       merchant_name: details.merchant.trim(),
       bill_date: details.date,
@@ -786,6 +794,7 @@ function BillDetails() {
       const saved = await apiRequest('/api/bills/', token, { method: 'POST', body: JSON.stringify(payload) });
       const categoryName = backendCategories.find(category => category.id === saved.category_id)?.name;
       setBills(previous => [toBillRow(saved, categoryName), ...previous]);
+      if (!savedRef.current) { savedRef.current = true; trackExperimentEvent('bill_saved_successfully'); }
       setPendingBill(null);
       setToast('Confirmed bill saved to your account.');
       navigate('/bills');
@@ -804,7 +813,9 @@ function BillDetails() {
   };
   return <div className="page"><PageIntro eyebrow="ONE LAST LOOK" title="Review your bill." description="Correct the detected fields. Nothing is saved until you confirm." actions={<span className="confidence-badge"><span /> OCR confidence is not a correctness guarantee</span>} />
     <div className="details-layout"><Panel className="details-preview"><div className="detail-preview-head"><span>UPLOADED IMAGE</span><button onClick={() => navigate('/privacy')}><Eye size={14} /> Privacy review</button></div>{previewUrl && <div className="privacy-image-preview bill-review-image"><img src={previewUrl} alt="Uploaded bill preview" /></div>}<div className="confidence-legend"><span>Classification: {result.classification?.label || 'unknown'} · {Math.round((result.classification?.confidence || 0) * 100)}%</span><span>{Number(result.processing_time_ms || 0).toFixed(0)} ms</span></div></Panel>
-      <Panel className="details-form-panel"><div className="form-panel-title"><span className="panel-kicker">EXTRACTED DETAILS</span><h2>Does everything look right?</h2><p>Fields not detected are left empty.</p></div><form className="details-form" onSubmit={save}>
+      {variant === 'guided_review'
+        ? <GuidedBillReview details={details} ocrFields={ocrFields} backendCategories={backendCategories} update={update} save={save} saving={saving} error={error} result={result} onCancel={() => { setPendingBill(null); navigate('/scan'); }} />
+        : <Panel className="details-form-panel"><div className="form-panel-title"><span className="panel-kicker">EXTRACTED DETAILS</span><h2>Does everything look right?</h2><p>Fields not detected are left empty.</p></div><form className="details-form" onSubmit={save}>
         <label>Merchant name<input name="merchant" value={details.merchant} placeholder="Enter merchant name" onChange={update} /><span className="field-confidence">{confidence('merchant_name')}</span></label>
         <div className="form-row"><label>Bill date<input name="date" type="date" value={details.date} onChange={update} /><span className="field-confidence">{confidence('bill_date')}</span></label><label>Total amount<input name="amount" inputMode="decimal" value={details.amount} placeholder="Enter total" onChange={update} /><span className="field-confidence">{confidence('total_amount')}</span></label></div>
         <div className="form-row"><label>Subtotal<input name="subtotal" inputMode="decimal" value={details.subtotal} placeholder="Not detected" onChange={update} /><span className="field-confidence">{confidence('subtotal')}</span></label><label>Tax / GST<input name="tax" inputMode="decimal" value={details.tax} placeholder="Not detected" onChange={update} /><span className="field-confidence">{confidence('tax')}</span></label></div>
@@ -815,7 +826,8 @@ function BillDetails() {
         {result.warnings?.length > 0 && <div className="inline-warning"><Info size={15} />{result.warnings.join(' ')}</div>}
         {error && <div className="inline-warning" role="alert"><Info size={15} />{error}</div>}
         <div className="details-form-actions"><button type="button" className="button button-quiet" onClick={() => { setPendingBill(null); navigate('/scan'); }}>Cancel</button><Button type="submit" icon={Check} disabled={saving}>{saving ? 'Saving…' : 'Confirm & save bill'}</Button></div>
-      </form></Panel></div>
+      </form></Panel>}
+    </div>
   </div>;
 }
 
