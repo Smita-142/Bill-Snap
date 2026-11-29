@@ -565,7 +565,7 @@ function ScanBill() {
       const runOcrRequest = async accessToken => {
         const formData = new FormData();
         formData.append('file', file);
-        return apiRequest('/api/scanner/ocr', accessToken, { method: 'POST', body: formData, timeoutMs: 90000 });
+        return apiRequest('/api/scanner/ocr', accessToken, { method: 'POST', body: formData, timeoutMs: 180000 });
       };
       let result;
       try {

@@ -92,7 +92,17 @@ def _get_reader():
                     try:
                         from rapidocr_onnxruntime import RapidOCR
 
-                        _reader = RapidOCR(use_det=True, use_cls=False, use_rec=True)
+                        _reader = RapidOCR(
+                            use_det=True,
+                            use_cls=False,
+                            use_rec=True,
+                            intra_op_num_threads=1,
+                            inter_op_num_threads=1,
+                            det_intra_op_num_threads=1,
+                            det_inter_op_num_threads=1,
+                            rec_intra_op_num_threads=1,
+                            rec_inter_op_num_threads=1,
+                        )
                         init_ms = round((time.perf_counter() - init_start) * 1000, 2)
                         logger.info("ocr.engine.initialized engine=RapidOCR lang=%s init_ms=%.2f", lang, init_ms)
                         return _reader
