@@ -84,8 +84,11 @@ class TimingBreakdownRead(BaseModel):
     total_processing_ms: float = 0.0
 
 
+OCREngine = Literal["RapidOCR", "PaddleOCR"]
+
+
 class OCRRead(BaseModel):
-    engine: Literal["PaddleOCR", "EasyOCR"] = "PaddleOCR"
+    engine: OCREngine = "RapidOCR"
     languages: list[str]
     text: str
     bounding_boxes: list[OCRLineRead]

@@ -288,7 +288,7 @@ async def test_ocr_api_validates_uploads_and_does_not_store_preview(client, auth
             "processing_time_ms": 4.0,
         }
         return {
-            "engine": "EasyOCR",
+            "engine": "RapidOCR",
             "languages": ["en", "hi", "mr"],
             "text": "Corner Store\nGrand Total Rs. 125.00",
             "bounding_boxes": [],
@@ -314,6 +314,7 @@ async def test_ocr_api_validates_uploads_and_does_not_store_preview(client, auth
         files={"file": ("receipt.png", _png(), "image/png")},
     )
     assert response.status_code == 200
+    assert response.json()["engine"] == "RapidOCR"
     assert response.json()["fields"]["total_amount"]["value"] == "125.00"
     assert response.json()["classification"]["message"] == "Valid receipt detected."
 
@@ -358,3 +359,53 @@ async def test_ocr_api_rejects_oversized_upload(client, auth_headers, monkeypatc
         files={"file": ("large.png", b"x" * 1025, "image/png")},
     )
     assert response.status_code == 413
+
+
+def test_ocr_read_schema_validates_supported_engines():
+    from pydantic import ValidationError
+    from app.schemas.scanner import OCRRead
+
+    classification = {
+        "label": "bill",
+        "status": "bill",
+        "document_type": "receipt",
+        "message": "Valid receipt detected.",
+        "confidence": 0.95,
+        "confidence_basis": "test",
+        "reasons": [],
+        "warnings": [],
+        "should_continue_ocr": True,
+        "should_continue_field_extraction": True,
+        "evidence": {},
+    }
+    variant = {
+        "text": "Store",
+        "lines": [],
+        "fields": {},
+        "extraction_warnings": [],
+        "classification": classification,
+        "comparison_score": 0.9,
+        "ocr_confidence": 0.9,
+        "processing_time_ms": 10.0,
+    }
+    base_payload = {
+        "languages": ["en"],
+        "text": "Store",
+        "bounding_boxes": [],
+        "fields": {},
+        "classification": classification,
+        "selected_variant": "preprocessed",
+        "comparisons": {"raw": variant, "preprocessed": variant, "preprocessing_steps": []},
+        "warnings": [],
+        "processing_time_ms": 10.0,
+    }
+
+    rapid = OCRRead.model_validate({**base_payload, "engine": "RapidOCR"})
+    assert rapid.engine == "RapidOCR"
+
+    paddle = OCRRead.model_validate({**base_payload, "engine": "PaddleOCR"})
+    assert paddle.engine == "PaddleOCR"
+
+    for invalid_engine in ("EasyOCR", "UnknownOCR", ""):
+        with pytest.raises(ValidationError):
+            OCRRead.model_validate({**base_payload, "engine": invalid_engine})
