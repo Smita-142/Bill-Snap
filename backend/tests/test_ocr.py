@@ -409,3 +409,99 @@ def test_ocr_read_schema_validates_supported_engines():
     for invalid_engine in ("EasyOCR", "UnknownOCR", ""):
         with pytest.raises(ValidationError):
             OCRRead.model_validate({**base_payload, "engine": invalid_engine})
+
+
+@pytest.mark.asyncio
+async def test_ocr_api_enforces_authentication_and_logs_safely(client, auth_headers, monkeypatch, caplog):
+    import logging
+    import time
+    from jose import jwt
+    from tests.conftest import JWT_SECRET, TEST_USER_ID
+
+    async def fake_extract(_image_bytes):
+        classification = {
+            "label": "bill",
+            "status": "bill",
+            "document_type": "receipt",
+            "message": "Valid receipt detected.",
+            "confidence": 0.95,
+            "confidence_basis": "test",
+            "reasons": [],
+            "warnings": [],
+            "should_continue_ocr": True,
+            "should_continue_field_extraction": True,
+            "evidence": {},
+        }
+        variant = {
+            "text": "Store\nTotal 50.00",
+            "lines": [],
+            "fields": {},
+            "extraction_warnings": [],
+            "classification": classification,
+            "comparison_score": 0.9,
+            "ocr_confidence": 0.9,
+            "processing_time_ms": 5.0,
+        }
+        return {
+            "engine": "RapidOCR",
+            "languages": ["en"],
+            "text": "Store\nTotal 50.00",
+            "bounding_boxes": [],
+            "fields": {},
+            "classification": classification,
+            "selected_variant": "preprocessed",
+            "comparisons": {"raw": variant, "preprocessed": variant, "preprocessing_steps": []},
+            "warnings": [],
+            "processing_time_ms": 5.0,
+        }
+
+    monkeypatch.setattr("app.api.scanner.ocr_service.extract", fake_extract)
+    caplog.set_level(logging.WARNING, logger="app.core.security")
+
+    # 1. Missing Authorization header -> 401
+    missing_res = await client.post("/api/scanner/ocr", files={"file": ("receipt.png", _png(), "image/png")})
+    assert missing_res.status_code == 401
+    assert "missing_or_invalid_bearer_header" in caplog.text
+
+    # 2. Invalid/malformed token -> 401 (never logs token string)
+    caplog.clear()
+    bad_token = "invalid.jwt.token.secretvalue"
+    invalid_res = await client.post(
+        "/api/scanner/ocr",
+        headers={"Authorization": f"Bearer {bad_token}"},
+        files={"file": ("receipt.png", _png(), "image/png")},
+    )
+    assert invalid_res.status_code == 401
+    assert "invalid_jwt_header" in caplog.text
+    assert bad_token not in caplog.text
+
+    # 3. Expired token -> 401 (logs token_expired without leaking token or secret)
+    caplog.clear()
+    expired_token = jwt.encode(
+        {
+            "sub": str(TEST_USER_ID),
+            "aud": "authenticated",
+            "email": "test@example.com",
+            "exp": int(time.time()) - 60,
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    expired_res = await client.post(
+        "/api/scanner/ocr",
+        headers={"Authorization": f"Bearer {expired_token}"},
+        files={"file": ("receipt.png", _png(), "image/png")},
+    )
+    assert expired_res.status_code == 401
+    assert "token_expired" in caplog.text
+    assert expired_token not in caplog.text
+    assert JWT_SECRET not in caplog.text
+
+    # 4. Valid authenticated request -> 200
+    valid_res = await client.post(
+        "/api/scanner/ocr",
+        headers=auth_headers,
+        files={"file": ("receipt.png", _png(), "image/png")},
+    )
+    assert valid_res.status_code == 200
+    assert valid_res.json()["engine"] == "RapidOCR"

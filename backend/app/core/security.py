@@ -1,15 +1,17 @@
-import uuid
 import asyncio
+import logging
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
-from jose import JWTError, jwt
+from jose import ExpiredSignatureError, JWTError, jwt
 
 from app.core.config import get_settings
 
+logger = logging.getLogger(__name__)
 _bearer = HTTPBearer(auto_error=False)
 
 FALLBACK_JWKS: dict[str, Any] = {
@@ -89,15 +91,22 @@ async def get_current_user(
     settings = get_settings()
     secret = settings.supabase_jwt_secret
     if (secret is None or not secret.get_secret_value()) and not settings.supabase_url:
+        logger.error("auth.failed reason=jwt_verification_unconfigured")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Supabase JWT verification is not configured. Set SUPABASE_JWT_SECRET or SUPABASE_URL for signing-key verification.",
         )
-    if credentials is None or credentials.scheme.lower() != "bearer":
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        logger.warning("auth.failed reason=missing_or_invalid_bearer_header")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="A bearer access token is required.")
 
+    algorithm = None
     try:
-        header = jwt.get_unverified_header(credentials.credentials)
+        try:
+            header = jwt.get_unverified_header(credentials.credentials)
+        except JWTError:
+            logger.warning("auth.failed reason=invalid_jwt_header")
+            raise
         algorithm = header.get("alg")
         if algorithm == "HS256" and secret is not None and secret.get_secret_value():
             signing_key = secret.get_secret_value()
@@ -109,8 +118,10 @@ async def get_current_user(
                 jwks = await _load_jwks(settings.supabase_url, force_refresh=True)
                 signing_key = jwks.get(kid)
             if signing_key is None:
+                logger.warning("auth.failed reason=unknown_signing_key alg=%s", algorithm)
                 raise JWTError("No matching Supabase public key.")
         else:
+            logger.warning("auth.failed reason=unsupported_algorithm alg=%s", algorithm)
             raise JWTError("Unsupported token signing algorithm.")
         options = {"require_sub": True, "require_exp": True}
         decode_args = {"algorithms": [algorithm], "audience": "authenticated", "options": options}
@@ -118,11 +129,16 @@ async def get_current_user(
             decode_args["issuer"] = f"{settings.supabase_url.rstrip('/')}/auth/v1"
         claims = jwt.decode(credentials.credentials, signing_key, **decode_args)
         user_id = uuid.UUID(claims["sub"])
-    except (JWTError, KeyError, TypeError, ValueError):
+    except ExpiredSignatureError:
+        logger.warning("auth.failed reason=token_expired alg=%s", algorithm)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Access token is invalid or expired.") from None
+    except (JWTError, KeyError, TypeError, ValueError) as error:
+        logger.warning("auth.failed reason=token_verification_failed alg=%s error_type=%s", algorithm, type(error).__name__)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Access token is invalid or expired.") from None
 
     # Defense-in-depth: Reject unverified users if an unconfirmed email is present in claims
     if claims.get("email") and "email_confirmed_at" in claims and claims["email_confirmed_at"] is None and claims.get("role") != "anon":
+        logger.warning("auth.failed reason=email_not_confirmed")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Email address is not confirmed. Please verify your email before accessing Bill Snap APIs.",

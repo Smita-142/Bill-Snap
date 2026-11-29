@@ -56,11 +56,23 @@ function getStoredAccessToken() {
   return null;
 }
 
-async function getAccessToken() {
+async function getAccessToken(forceRefresh = false) {
   if (supabase) {
+    if (forceRefresh) {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (error) throw error;
+      return data.session?.access_token || null;
+    }
     const { data, error } = await supabase.auth.getSession();
     if (error) throw error;
-    return data.session?.access_token || null;
+    let session = data.session;
+    if (session?.expires_at && session.expires_at * 1000 <= Date.now() + 30000) {
+      const refreshed = await supabase.auth.refreshSession();
+      if (!refreshed.error && refreshed.data.session) {
+        session = refreshed.data.session;
+      }
+    }
+    return typeof session?.access_token === 'string' && session.access_token ? session.access_token : null;
   }
   return getStoredAccessToken();
 }
@@ -547,12 +559,26 @@ function ScanBill() {
     try {
       const token = await getAccessToken();
       if (!token) {
-        setWarning('OCR requires an authenticated session. Login and signup are currently disabled, so scanning is unavailable in the public demo.');
+        setWarning('OCR requires an authenticated session. Please sign in to analyze bills.');
         return;
       }
-      const formData = new FormData();
-      formData.append('file', file);
-      const result = await apiRequest('/api/scanner/ocr', token, { method: 'POST', body: formData, timeoutMs: 90000 });
+      const runOcrRequest = async accessToken => {
+        const formData = new FormData();
+        formData.append('file', file);
+        return apiRequest('/api/scanner/ocr', accessToken, { method: 'POST', body: formData, timeoutMs: 90000 });
+      };
+      let result;
+      try {
+        result = await runOcrRequest(token);
+      } catch (ocrError) {
+        if (ocrError.status === 401 && supabase) {
+          const refreshedToken = await getAccessToken(true).catch(() => null);
+          if (!refreshedToken) throw ocrError;
+          result = await runOcrRequest(refreshedToken);
+        } else {
+          throw ocrError;
+        }
+      }
       setClassification(result.classification);
       const docType = result.classification?.document_type || result.classification?.label;
       if (docType === 'normal_photograph') {
