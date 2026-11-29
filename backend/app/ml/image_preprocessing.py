@@ -164,22 +164,31 @@ def preprocess_for_ocr(
     if longest > max_long_side:
         scale = max_long_side / longest
         new_w, new_h = max(1, int(width * scale)), max(1, int(height * scale))
-        image = image.resize((new_w, new_h), Image.Resampling.BILINEAR)
+        resized_img = image.resize((new_w, new_h), Image.Resampling.BILINEAR)
+        image.close()
+        image = resized_img
         steps.append(f"resize_longest_{max_long_side}")
 
-    img_arr = np.asarray(image)
+    img_arr = np.array(image, copy=True)
+    image.close()
+    del image
 
     if enhance_contrast:
         gray = cv2.cvtColor(img_arr, cv2.COLOR_RGB2GRAY)
         std_dev = float(gray.std())
         mean_val = float(gray.mean())
+        del gray
         if std_dev < 50 and mean_val < 220:
             lab = cv2.cvtColor(img_arr, cv2.COLOR_RGB2LAB)
             l_channel, a_channel, b_channel = cv2.split(lab)
+            del lab
             clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
             cl = clahe.apply(l_channel)
+            del l_channel
             enhanced_lab = cv2.merge((cl, a_channel, b_channel))
+            del cl, a_channel, b_channel
             img_arr = cv2.cvtColor(enhanced_lab, cv2.COLOR_LAB2RGB)
+            del enhanced_lab
             steps.append("clahe_contrast_enhancement")
 
     return img_arr, steps

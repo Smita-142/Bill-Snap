@@ -1,6 +1,9 @@
 import asyncio
+import gc
 import io
+import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,59 +21,93 @@ from app.ml.classifier import BillClassifier
 from app.ml.extraction_service import extract_fields
 from app.ml.image_preprocessing import preprocess_for_ocr, preprocess_image
 
+logger = logging.getLogger(__name__)
+
 _reader: Any | None = None
 _reader_lock = threading.RLock()
 _inference_lock = threading.Lock()
+_loop_semaphores: dict[int, asyncio.Semaphore] = {}
 _default_classifier = BillClassifier()
 
 
+def _get_ocr_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    sem = _loop_semaphores.get(loop_id)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _loop_semaphores[loop_id] = sem
+    return sem
+
+
 class OCRServiceError(RuntimeError):
-    """Raised when PaddleOCR or its local model files cannot be used."""
+    """Raised when the OCR engine or its model files cannot be used."""
+
+
+def _init_paddleocr(ocr_cfg: dict[str, Any], lang: str, use_angle_cls: bool):
+    try:
+        from paddleocr import PaddleOCR
+    except ImportError as error:
+        logger.exception("ocr.engine.import_failed engine=PaddleOCR")
+        raise OCRServiceError(
+            "No OCR engine is installed. Install rapidocr-onnxruntime or paddleocr and retry."
+        ) from error
+
+    ocr_version = ocr_cfg.get("ocr_version", "PP-OCRv4")
+    use_unwarping = bool(ocr_cfg.get("use_doc_unwarping", False))
+    use_doc_ori = bool(ocr_cfg.get("use_doc_orientation_classify", False))
+    rec_batch_size = int(ocr_cfg.get("text_recognition_batch_size", 16))
+
+    init_kwargs: dict[str, Any] = {
+        "lang": lang,
+        "ocr_version": ocr_version,
+        "use_doc_unwarping": use_unwarping,
+        "use_doc_orientation_classify": use_doc_ori,
+        "text_recognition_batch_size": rec_batch_size,
+    }
+    try:
+        return PaddleOCR(use_textline_orientation=use_angle_cls, **init_kwargs)
+    except (TypeError, ValueError):
+        try:
+            return PaddleOCR(use_angle_cls=use_angle_cls, **init_kwargs)
+        except (TypeError, ValueError):
+            return PaddleOCR(use_angle_cls=use_angle_cls, lang=lang)
 
 
 def _get_reader():
-    """Initializes and returns the PaddleOCR singleton instance (loaded once)."""
+    """Initializes and returns the singleton OCR engine instance (loaded once)."""
     global _reader
     with _reader_lock:
         if _reader is None:
+            init_start = time.perf_counter()
+            logger.info("ocr.engine.init_started")
             config = load_config()
             ocr_cfg = config.get("ocr", {})
             lang = ocr_cfg.get("language", "en")
-            use_gpu = bool(ocr_cfg.get("use_gpu", False))
             use_angle_cls = bool(ocr_cfg.get("use_angle_cls", True))
+            force_paddle = "paddleocr" in sys.modules or os.getenv("OCR_ENGINE", "").lower() == "paddleocr"
 
             try:
-                import paddleocr
-                from paddleocr import PaddleOCR
-            except ImportError as error:
-                raise OCRServiceError(
-                    "PaddleOCR is not installed. Install backend requirements and retry."
-                ) from error
-
-            try:
-                ocr_version = ocr_cfg.get("ocr_version", "PP-OCRv4")
-                use_unwarping = bool(ocr_cfg.get("use_doc_unwarping", False))
-                use_doc_ori = bool(ocr_cfg.get("use_doc_orientation_classify", False))
-                rec_batch_size = int(ocr_cfg.get("text_recognition_batch_size", 16))
-
-                init_kwargs: dict[str, Any] = {
-                    "lang": lang,
-                    "ocr_version": ocr_version,
-                    "use_doc_unwarping": use_unwarping,
-                    "use_doc_orientation_classify": use_doc_ori,
-                    "text_recognition_batch_size": rec_batch_size,
-                }
-                # Check version or parameter support
-                try:
-                    _reader = PaddleOCR(use_textline_orientation=use_angle_cls, **init_kwargs)
-                except (TypeError, ValueError):
+                if not force_paddle:
                     try:
-                        _reader = PaddleOCR(use_angle_cls=use_angle_cls, **init_kwargs)
-                    except (TypeError, ValueError):
-                        _reader = PaddleOCR(use_angle_cls=use_angle_cls, lang=lang)
+                        from rapidocr_onnxruntime import RapidOCR
+
+                        _reader = RapidOCR(use_det=True, use_cls=False, use_rec=True)
+                        init_ms = round((time.perf_counter() - init_start) * 1000, 2)
+                        logger.info("ocr.engine.initialized engine=RapidOCR lang=%s init_ms=%.2f", lang, init_ms)
+                        return _reader
+                    except ImportError:
+                        logger.info("ocr.engine.rapidocr_unavailable fallback=PaddleOCR")
+
+                _reader = _init_paddleocr(ocr_cfg, lang, use_angle_cls)
+                init_ms = round((time.perf_counter() - init_start) * 1000, 2)
+                logger.info("ocr.engine.initialized engine=PaddleOCR lang=%s init_ms=%.2f", lang, init_ms)
+            except OCRServiceError:
+                raise
             except Exception as error:
+                logger.exception("ocr.engine.init_failed")
                 raise OCRServiceError(
-                    f"PaddleOCR could not initialize its models: {error}"
+                    f"OCR engine could not initialize its models: {error}"
                 ) from error
         return _reader
 
@@ -166,6 +203,20 @@ def _recognize_with_reader(reader: Any, img_arr: np.ndarray) -> tuple[list[dict]
                                 "confidence": max(0.0, min(1.0, score)),
                             }
                         )
+    # 4. RapidOCR ONNX Runtime callable API
+    elif callable(reader):
+        raw_result, _ = reader(img_arr)
+        for item in raw_result or []:
+            if isinstance(item, (list, tuple)) and len(item) >= 3:
+                box, text, confidence = item[0], item[1], item[2]
+                points = [[float(p[0]), float(p[1])] for p in box] if box else []
+                lines.append(
+                    {
+                        "text": str(text),
+                        "bbox": points,
+                        "confidence": max(0.0, min(1.0, float(confidence))),
+                    }
+                )
 
     # Sort lines reading order: top-to-bottom, left-to-right
     lines.sort(
@@ -181,14 +232,10 @@ def _recognize_with_reader(reader: Any, img_arr: np.ndarray) -> tuple[list[dict]
 def _extract_sync(image_bytes: bytes) -> dict:
     started = time.perf_counter()
     config = load_config()
-    max_long_side = config.get("ocr", {}).get("max_long_side", 1800)
+    max_long_side = min(int(config.get("ocr", {}).get("max_long_side", 1600)), 1600)
+    t_load_ms = 0.0
 
-    # 1. Load image
-    t_load_start = time.perf_counter()
-    img_arr_raw = _image_array(image_bytes)
-    t_load_ms = (time.perf_counter() - t_load_start) * 1000
-
-    # 2. Fast Preprocessing (RGB convert, resize longest side, light contrast enhancement)
+    # 1. Fast Preprocessing (RGB convert, resize longest side <= 1600, light contrast enhancement)
     t_prep_start = time.perf_counter()
     img_arr_prep, prep_steps = preprocess_for_ocr(
         image_bytes,
@@ -196,16 +243,35 @@ def _extract_sync(image_bytes: bytes) -> dict:
         enhance_contrast=True,
     )
     preprocessing_ms = (time.perf_counter() - t_prep_start) * 1000
+    logger.info(
+        "ocr.preprocessing.completed shape=%s steps=%s preprocessing_ms=%.2f",
+        getattr(img_arr_prep, "shape", None),
+        prep_steps,
+        preprocessing_ms,
+    )
 
-    # 3. PaddleOCR Singleton Inference
-    with _inference_lock:
-        reader = _get_reader()
-        lines, ocr_time_ms = _recognize_with_reader(reader, img_arr_prep)
+    # 2. Singleton OCR Inference (serialized to prevent concurrent memory spikes)
+    engine_name = "PaddleOCR"
+    try:
+        with _inference_lock:
+            reader = _get_reader()
+            if type(reader).__name__ == "RapidOCR":
+                engine_name = "RapidOCR"
+            lines, ocr_time_ms = _recognize_with_reader(reader, img_arr_prep)
+    finally:
+        del img_arr_prep
+        gc.collect()
 
     # 4. Text post-processing
     t_post_start = time.perf_counter()
     full_text = "\n".join(l["text"] for l in lines)
     t_post_ms = (time.perf_counter() - t_post_start) * 1000
+    logger.info(
+        "ocr.extraction.completed lines=%d text_length=%d ocr_ms=%.2f",
+        len(lines),
+        len(full_text),
+        ocr_time_ms,
+    )
 
     # 5. Field extraction
     t_field_start = time.perf_counter()
@@ -277,6 +343,20 @@ def _extract_sync(image_bytes: bytes) -> dict:
         classification["should_continue_field_extraction"] = False
     t_clf_ms = (time.perf_counter() - t_clf_start) * 1000
 
+    present_fields = [k for k, v in fields.items() if isinstance(v, dict) and v.get("value") is not None]
+    logger.info(
+        "ocr.classification.completed label=%s document_type=%s confidence=%.3f clf_ms=%.2f",
+        classification.get("label"),
+        classification.get("document_type"),
+        float(classification.get("confidence") or 0.0),
+        t_clf_ms,
+    )
+    logger.info(
+        "ocr.fields.completed detected_fields=%s field_ms=%.2f",
+        present_fields,
+        t_field_ms,
+    )
+
     # Overall OCR confidence
     confidence_values = [l["confidence"] for l in lines]
     ocr_confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.0
@@ -313,8 +393,10 @@ def _extract_sync(image_bytes: bytes) -> dict:
         "timing_breakdown": timing_breakdown,
     }
 
+    gc.collect()
+
     return {
-        "engine": "PaddleOCR",
+        "engine": engine_name,
         "languages": [config.get("ocr", {}).get("language", "en")],
         "text": full_text,
         "bounding_boxes": lines,
@@ -334,7 +416,8 @@ def _extract_sync(image_bytes: bytes) -> dict:
 
 class OCRService:
     async def extract(self, image: bytes) -> dict:
-        return await asyncio.to_thread(_extract_sync, image)
+        async with _get_ocr_semaphore():
+            return await asyncio.to_thread(_extract_sync, image)
 
 
 ocr_service = OCRService()

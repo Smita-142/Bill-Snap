@@ -66,14 +66,33 @@ async function getAccessToken() {
 }
 
 async function apiRequest(path, token, options = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...options.headers,
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  const { timeoutMs, signal: externalSignal, ...fetchOptions } = options;
+  const controller = timeoutMs && !externalSignal ? new AbortController() : null;
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...fetchOptions,
+      signal: externalSignal || controller?.signal,
+      headers: {
+        ...(fetchOptions.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...fetchOptions.headers,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' && controller) {
+      const timeoutError = new Error('The OCR server took too long to respond. If it is waking up from sleep, please retry in a moment.');
+      timeoutError.isTimeout = true;
+      throw timeoutError;
+    }
+    if (err?.name === 'AbortError') throw err;
+    const networkError = new Error(`Could not connect to the backend server (${API_BASE_URL}). Check that the server is running and CORS allows this site.`);
+    networkError.isNetworkError = true;
+    throw networkError;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+  }
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(typeof payload?.detail === 'string' ? payload.detail : `Request failed (${response.status}).`);
@@ -533,7 +552,7 @@ function ScanBill() {
       }
       const formData = new FormData();
       formData.append('file', file);
-      const result = await apiRequest('/api/scanner/ocr', token, { method: 'POST', body: formData });
+      const result = await apiRequest('/api/scanner/ocr', token, { method: 'POST', body: formData, timeoutMs: 90000 });
       setClassification(result.classification);
       const docType = result.classification?.document_type || result.classification?.label;
       if (docType === 'normal_photograph') {
@@ -565,7 +584,11 @@ function ScanBill() {
         setClassification(detail.classification || null);
         setWarning(detail.classification?.message || (detail.code === 'not_a_bill' ? 'This image does not appear to be a bill.' : 'We could not confidently identify this image as a bill.'));
       } else if (error.status === 401) {
-        setWarning('Your scanning session expired. Restart the app before trying again.');
+        setWarning('Your scanning session expired. Please sign in again before trying again.');
+      } else if (error.status === 403) {
+        setWarning(error.message || 'Your account does not have permission to scan. Please verify your email first.');
+      } else if (error.status === 503) {
+        setWarning(`OCR service unavailable (503): ${error.message}`);
       } else {
         setWarning(error.message || 'OCR could not process this image. Try again with a JPG or PNG file.');
       }

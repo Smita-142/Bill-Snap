@@ -71,11 +71,25 @@ def _normalize_image(content: bytes, declared_type: str | None) -> tuple[bytes, 
 
     source = ImageOps.exif_transpose(source)
     output = io.BytesIO()
-    if image_format == "JPEG":
-        source.convert("RGB").save(output, format="JPEG", quality=92, optimize=True)
-    else:
-        source.save(output, format="PNG", optimize=True)
-    return output.getvalue(), actual_type, extension
+    rgb = None
+    try:
+        max_dim = max(source.width, source.height)
+        if max_dim > 2000:
+            scale = 2000.0 / max_dim
+            resized = source.resize((max(1, int(source.width * scale)), max(1, int(source.height * scale))), Image.Resampling.BILINEAR)
+            source.close()
+            source = resized
+        if image_format == "JPEG":
+            rgb = source.convert("RGB")
+            rgb.save(output, format="JPEG", quality=92, optimize=True)
+        else:
+            source.save(output, format="PNG", optimize=True)
+        return output.getvalue(), actual_type, extension
+    finally:
+        if rgb is not None:
+            rgb.close()
+        source.close()
+        output.close()
 
 
 @router.post("/ocr", response_model=OCRRead)
@@ -83,6 +97,8 @@ async def extract_bill_fields(
     file: UploadFile = File(...),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
+    request_started = time.perf_counter()
+    logger.info("scanner.ocr.request_received content_type=%s", file.content_type)
     await _check_upload_limit(user.id)
     max_bytes = get_settings().max_upload_bytes
     try:
@@ -90,24 +106,61 @@ async def extract_bill_fields(
     finally:
         await file.close()
     if not content:
+        logger.warning("scanner.ocr.validation_failed reason=empty_file")
         raise HTTPException(status_code=422, detail="The uploaded file is empty.")
     if len(content) > max_bytes:
+        logger.warning("scanner.ocr.validation_failed reason=size_exceeded bytes=%d", len(content))
         raise HTTPException(status_code=413, detail=f"Image exceeds the {max_bytes}-byte upload limit.")
-    normalized, _, _ = _normalize_image(content, file.content_type)
+    normalized, actual_type, _ = _normalize_image(content, file.content_type)
+    raw_bytes = len(content)
+    del content
     if len(normalized) > max_bytes:
+        logger.warning("scanner.ocr.validation_failed reason=reencoded_size_exceeded bytes=%d", len(normalized))
         raise HTTPException(status_code=413, detail=f"Re-encoded image exceeds the {max_bytes}-byte upload limit.")
+    logger.info(
+        "scanner.ocr.image_validated actual_type=%s raw_bytes=%d normalized_bytes=%d",
+        actual_type,
+        raw_bytes,
+        len(normalized),
+    )
     try:
         result = await ocr_service.extract(normalized)
     except OCRServiceError as error:
+        logger.error("scanner.ocr.engine_error detail=%s", error)
         raise HTTPException(status_code=503, detail=str(error)) from error
-    if result["classification"]["label"] == "non_bill":
+    except Exception as error:
+        logger.exception("scanner.ocr.unexpected_error")
+        raise HTTPException(
+            status_code=500,
+            detail="OCR processing failed unexpectedly while analyzing the image.",
+        ) from error
+    finally:
+        del normalized
+
+    clf = result.get("classification", {})
+    total_ms = round((time.perf_counter() - request_started) * 1000, 2)
+    if clf.get("label") == "non_bill":
+        logger.info(
+            "scanner.ocr.response status=422 code=not_a_bill document_type=%s confidence=%.3f total_ms=%.2f",
+            clf.get("document_type"),
+            float(clf.get("confidence") or 0.0),
+            total_ms,
+        )
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "not_a_bill",
-                "classification": result["classification"],
+                "classification": clf,
             },
         )
+    logger.info(
+        "scanner.ocr.response status=200 label=%s document_type=%s confidence=%.3f text_length=%d total_ms=%.2f",
+        clf.get("label"),
+        clf.get("document_type"),
+        float(clf.get("confidence") or 0.0),
+        len(result.get("text") or ""),
+        total_ms,
+    )
     return result
 
 
