@@ -15,7 +15,7 @@ import AuthPage, { PasswordRequirements, validatePassword } from './AuthPage';
 import { supabase } from './lib/supabase';
 import { useExperiment } from './hooks/useExperiment';
 import GuidedBillReview from './components/GuidedBillReview';
-import ExperimentInsights from './pages/ExperimentInsights';
+
 
 const SpendingChart = lazy(() => import('./components/Charts').then(module => ({ default: module.SpendingChart })));
 const CategoryChart = lazy(() => import('./components/Charts').then(module => ({ default: module.CategoryChart })));
@@ -237,7 +237,7 @@ const navItems = [
   { to: '/bills', label: 'My bills', icon: Receipt },
   { to: '/scan', label: 'Scan a bill', icon: ScanLine },
   { to: '/insights', label: 'Insights', icon: Activity },
-  { to: '/experiment-insights', label: 'Experiment Insights', icon: BarChart3 },
+  
   { to: '/assistant', label: 'AI assistant', icon: Sparkles },
 ];
 
@@ -339,7 +339,7 @@ function Layout() {
         <Route path="/privacy" element={<PrivacyReview />} />
         <Route path="/bill-details" element={<BillDetails />} />
         <Route path="/insights" element={<SpendingInsights />} />
-        <Route path="/experiment-insights" element={<ExperimentInsights />} />
+        
         <Route path="/assistant" element={<AIChat />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Dashboard />} />
