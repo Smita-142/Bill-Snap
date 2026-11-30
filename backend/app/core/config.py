@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     supabase_service_role_key: SecretStr | None = None
     supabase_jwt_secret: SecretStr | None = None
     supabase_storage_bucket: str | None = None
-    cors_origins: str = ""http://localhost:3000,http://localhost:5173,https://bill-snap-7j3k98b00-smita-142s-projects.vercel.app""
+    cors_origins: str = ""http://localhost:3000,http://localhost:5173,https://bill-snap-ten.vercel.app/""
     max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     upload_rate_limit_per_minute: int = Field(default=10, ge=1, le=120)
 

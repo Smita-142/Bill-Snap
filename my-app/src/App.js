@@ -102,7 +102,7 @@ async function apiRequest(path, token, options = {}) {
       throw timeoutError;
     }
     if (err?.name === 'AbortError') throw err;
-    const networkError = new Error(`Could not connect to the backend server (${API_BASE_URL}). Check that the server is running and CORS allows this site.`);
+    const networkError = new Error(`Could not connect to the backend server (${API_BASE_URL}). Check that the server is running and  allows this site.`);
     networkError.isNetworkError = true;
     throw networkError;
   } finally {
