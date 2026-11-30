@@ -3,9 +3,7 @@ import { motion } from 'framer-motion';
 import {
   BarChart3,
   CheckCircle2,
-  ChevronRight,
   Database,
-  ExternalLink,
   Flame,
   HelpCircle,
   Info,
@@ -15,7 +13,6 @@ import {
   Sparkles,
   TrendingUp,
   Users,
-  Zap,
 } from 'lucide-react';
 import {
   BarChart,
