@@ -3,10 +3,11 @@ import { useFlagsmith, useFlags } from '@flagsmith/flagsmith/react';
 
 export const EXPERIMENT_FLAG = 'bill_privacy_flow';
 const EXP_ID_KEY = 'billsnap-exp-id';
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000';
 
 /**
  * Four allowed event names for the bill_privacy_flow experiment.
- * No other strings may be sent to Flagsmith from this experiment.
+ * No other strings may be sent to Flagsmith or the experiment tracker.
  */
 const SAFE_EVENTS = new Set([
   'bill_uploaded',
@@ -39,13 +40,34 @@ export function getOrCreateExperimentId(userId) {
 }
 
 /**
+ * Sends a privacy-safe event to our secure backend analytics endpoint.
+ * Silently catches errors to guarantee user experience is never degraded.
+ */
+async function sendBackendExperimentEvent(identityId, eventType, eventName, variant) {
+  try {
+    await fetch(`${API_BASE_URL}/api/experiments/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identity_id: identityId,
+        event_type: eventType,
+        event_name: eventName,
+        variant,
+      }),
+    });
+  } catch {
+    // Backend tracking failure is non-blocking
+  }
+}
+
+/**
  * Manages Flagsmith experiment identity, variant assignment, exposure tracking,
  * and privacy-safe conversion events for the bill_privacy_flow A/B experiment.
  *
  * Privacy contract:
- * - Only event NAMES are sent to Flagsmith — never OCR text, merchant names,
- *   amounts, invoice numbers, phone numbers, or any other bill data.
- * - Exposure ($flag_exposure) is recorded once per distinct experimentId.
+ * - Only event NAMES are sent to Flagsmith and backend analytics — never OCR text,
+ *   merchant names, amounts, invoice numbers, phone numbers, or any bill data.
+ * - Exposure ($flag_exposure) is recorded once per distinct experimentId with its variant.
  * - Conversion events are accepted only if the name is in SAFE_EVENTS.
  *
  * @param {string|null|undefined} userId - Supabase user ID when authenticated.
@@ -57,6 +79,13 @@ export function useExperiment(userId) {
   const exposedRef = useRef(false);
 
   const experimentId = getOrCreateExperimentId(userId ?? null);
+
+  /**
+   * The assigned variant name: 'control' (Variant A) or 'guided_review' (Variant B).
+   * Falls back to 'control' if Flagsmith has not yet loaded or the flag is unconfigured.
+   */
+  const flagObj = flags[EXPERIMENT_FLAG];
+  const variant = flagObj?.variant || (flagObj?.value === 'guided_review' ? 'guided_review' : 'control');
 
   useEffect(() => {
     // Skip if we already identified with this exact ID in this session.
@@ -71,11 +100,19 @@ export function useExperiment(userId) {
         exposedRef.current = true;
         try {
           // Records the reserved $flag_exposure event once per identity.
-          // No-op when enableEvents is not set in FlagsmithProvider options.
-          flagsmith.trackExposureEvent(EXPERIMENT_FLAG);
+          // In Flagsmith SDK 12.6.0, trackExposureEvent accepts options object
+          // { value: variant, metadata: { experiment_id: ... } } so value is not null!
+          const expId = flagObj?.experiment?.id;
+          flagsmith.trackExposureEvent(EXPERIMENT_FLAG, {
+            value: variant,
+            ...(expId ? { metadata: { experiment_id: expId } } : {}),
+          });
         } catch {
           // Events pipeline not enabled — silently ignore.
         }
+
+        // Also record exposure in our secure backend analytics
+        sendBackendExperimentEvent(experimentId, 'exposure', '$flag_exposure', variant);
       })
       .catch((err) => {
         console.warn(
@@ -83,16 +120,10 @@ export function useExperiment(userId) {
           err,
         );
       });
-  }, [experimentId, flagsmith]);
+  }, [experimentId, flagsmith, variant, flagObj]);
 
   /**
-   * The assigned variant name: 'control' (Variant A) or 'guided_review' (Variant B).
-   * Falls back to 'control' if Flagsmith has not yet loaded or the flag is unconfigured.
-   */
-  const variant = flags[EXPERIMENT_FLAG]?.variant ?? 'control';
-
-  /**
-   * Sends a named experiment conversion event to Flagsmith.
+   * Sends a named experiment conversion event to Flagsmith and backend analytics.
    *
    * Allowed names: bill_uploaded, extraction_completed, review_completed,
    * bill_saved_successfully.
@@ -114,6 +145,14 @@ export function useExperiment(userId) {
     } catch {
       // Events pipeline not enabled — silently ignore.
     }
+
+    // Record conversion in backend analytics
+    sendBackendExperimentEvent(
+      experimentId,
+      eventName === 'bill_saved_successfully' ? 'conversion' : 'funnel_step',
+      eventName,
+      variant
+    );
   }
 
   return { variant, experimentId, trackExperimentEvent };

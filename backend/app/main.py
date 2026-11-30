@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api import auth, bills, chatbot, insights, privacy, profiles, scanner
+from app.api import auth, bills, chatbot, experiments, insights, privacy, profiles, scanner
 from app.core.config import get_settings
 from app.database.connection import check_database_connection
 
@@ -32,7 +32,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
-for router in (auth.router, profiles.router, bills.router, scanner.router, privacy.router, insights.router, chatbot.router):
+for router in (auth.router, profiles.router, bills.router, scanner.router, privacy.router, insights.router, chatbot.router, experiments.router):
     app.include_router(router)
 
 

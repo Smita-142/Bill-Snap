@@ -3,6 +3,7 @@ from app.models.bill import Bill
 from app.models.bill_item import BillItem
 from app.models.category import Category
 from app.models.chat import ChatConversation, ChatMessage
+from app.models.experiment_event import ExperimentEvent
 from app.models.extraction import ExtractionResult
 from app.models.privacy_event import PrivacyEvent
 from app.models.profile import Profile
@@ -16,6 +17,7 @@ __all__ = [
     "Category",
     "ChatConversation",
     "ChatMessage",
+    "ExperimentEvent",
     "ExtractionResult",
     "PrivacyEvent",
     "Profile",
