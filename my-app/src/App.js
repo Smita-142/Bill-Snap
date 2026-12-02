@@ -2,7 +2,7 @@ import React, { createContext, lazy, Suspense, useContext, useEffect, useMemo, u
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Activity, ArchiveX as Trash2, ArrowDownRight, ArrowDownRight as TrendingDown, ArrowRight, ArrowUpRight, BarChart3, Bolt as Zap, Check, CheckCircle2,
+  Activity, ArchiveX as Trash2, ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Bolt as Zap, Check, CheckCircle2,
   ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Cloud, Download, Eye, EyeOff, Filter,
   Globe2, Grid2X2, HeartPulse, Home, ImagePlus, Info, LayoutDashboard, List, LockKeyhole,
   Menu, MessageCircle, MoreHorizontal, Plus, Receipt, ScanLine, Search, Send, Settings,
@@ -909,8 +909,20 @@ function SpendingInsights() {
   const now = new Date();
   const thisMonth = now.getMonth();
   const thisYear = now.getFullYear();
+  const todayDate = now.getDate();
   const lastMonth = thisMonth === 0 ? 11 : thisMonth - 1;
   const lastMonthYear = thisMonth === 0 ? thisYear - 1 : thisYear;
+
+  const rangeStart = useMemo(() => {
+    if (range === 'Last 30 days') return new Date(thisYear, thisMonth, todayDate - 30);
+    if (range === 'This year') return new Date(thisYear, 0, 1);
+    return new Date(thisYear, thisMonth - 5, 1);
+  }, [range, thisYear, thisMonth, todayDate]);
+
+  const billsInRange = useMemo(() => bills.filter(b => {
+    const d = b.date ? new Date(b.date) : null;
+    return d && !Number.isNaN(d.getTime()) && d >= rangeStart;
+  }), [bills, rangeStart]);
 
   const billsThisMonth = useMemo(() => bills.filter(b => {
     const d = b.date ? new Date(b.date) : null;
@@ -922,6 +934,7 @@ function SpendingInsights() {
     return d && d.getMonth() === lastMonth && d.getFullYear() === lastMonthYear;
   }), [bills, lastMonth, lastMonthYear]);
 
+  const totalInRange = useMemo(() => billsInRange.reduce((s, b) => s + (Number(b.amount) || 0), 0), [billsInRange]);
   const totalThisMonth = useMemo(() => billsThisMonth.reduce((s, b) => s + (Number(b.amount) || 0), 0), [billsThisMonth]);
   const totalLastMonth = useMemo(() => billsLastMonth.reduce((s, b) => s + (Number(b.amount) || 0), 0), [billsLastMonth]);
 
@@ -930,40 +943,45 @@ function SpendingInsights() {
     return ((totalThisMonth - totalLastMonth) / totalLastMonth) * 100;
   }, [totalThisMonth, totalLastMonth]);
 
-  const daysInMonth = new Date(thisYear, thisMonth + 1, 0).getDate();
-  const dailyAvg = totalThisMonth > 0 ? totalThisMonth / daysInMonth : 0;
+  const rangeDays = useMemo(() => {
+    if (range === 'Last 30 days') return 30;
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const todayStart = new Date(thisYear, thisMonth, todayDate);
+    return Math.max(1, Math.floor((todayStart - rangeStart) / msPerDay) + 1);
+  }, [range, thisYear, thisMonth, todayDate, rangeStart]);
+  const dailyAvg = totalInRange > 0 ? totalInRange / rangeDays : 0;
 
-  // Category totals from real bills
+  // Category totals from real bills in selected range
   const categoryTotals = useMemo(() => {
     const map = {};
-    bills.forEach(b => {
-      const cat = b.category || 'Uncategorised';
+    billsInRange.forEach(b => {
+      const cat = b.category || 'Uncategorized';
       map[cat] = (map[cat] || 0) + (Number(b.amount) || 0);
     });
     return Object.entries(map).sort((a, b) => b[1] - a[1]);
-  }, [bills]);
+  }, [billsInRange]);
 
   const topCategory = categoryTotals[0]?.[0] || null;
   const topCategoryAmt = categoryTotals[0]?.[1] || 0;
-  const totalAll = useMemo(() => bills.reduce((s, b) => s + (Number(b.amount) || 0), 0), [bills]);
-  const topCategoryPct = totalAll > 0 ? Math.round((topCategoryAmt / totalAll) * 100) : 0;
+  const topCategoryPct = totalInRange > 0 ? Math.round((topCategoryAmt / totalInRange) * 100) : 0;
 
-  // Merchant frequency
+  // Merchant frequency in selected range
   const merchantCounts = useMemo(() => {
     const map = {};
-    billsThisMonth.forEach(b => {
+    billsInRange.forEach(b => {
       const m = b.vendor || b.merchant || null;
       if (m) map[m] = (map[m] || 0) + 1;
     });
     return Object.entries(map).sort((a, b) => b[1] - a[1]);
-  }, [billsThisMonth]);
+  }, [billsInRange]);
   const topMerchant = merchantCounts[0]?.[0] || null;
   const topMerchantVisits = merchantCounts[0]?.[1] || 0;
 
-  // Monthly chart data from real bills (last 6 months)
+  // Monthly chart data from real bills
   const chartData = useMemo(() => {
     const months = [];
-    for (let i = 5; i >= 0; i--) {
+    const monthCount = range === 'This year' ? thisMonth + 1 : range === 'Last 30 days' ? 2 : 6;
+    for (let i = monthCount - 1; i >= 0; i--) {
       const d = new Date(thisYear, thisMonth - i, 1);
       const mo = d.getMonth();
       const yr = d.getFullYear();
@@ -973,13 +991,13 @@ function SpendingInsights() {
         .reduce((s, b) => s + (Number(b.amount) || 0), 0);
       months.push({ month: label, amount: amt });
     }
-    return range === 'Last 30 days' ? months.slice(-1) : months;
+    return months;
   }, [bills, range, thisMonth, thisYear]);
 
-  // Merchant chart data
+  // Merchant chart data in selected range
   const merchantChartData = useMemo(() => {
     const map = {};
-    billsThisMonth.forEach(b => {
+    billsInRange.forEach(b => {
       const m = b.vendor || b.merchant || null;
       if (m) map[m] = (map[m] || 0) + (Number(b.amount) || 0);
     });
@@ -987,7 +1005,7 @@ function SpendingInsights() {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([merchant, amount]) => ({ merchant, amount }));
-  }, [billsThisMonth]);
+  }, [billsInRange]);
 
   // Category chart data for bottom panel
   const categoryChartData = useMemo(() =>
@@ -999,18 +1017,19 @@ function SpendingInsights() {
   const maxCategoryAmt = categoryChartData[0]?.amount || 1;
 
   const hasData = bills.length > 0;
+  const rangeTotalLabel = range === 'Last 30 days' ? 'Total (30 days)' : range === 'This year' ? 'Total this year' : 'Total (6 months)';
 
   return <div className="page"><PageIntro eyebrow="THE BIGGER PICTURE" title="Understand your spending." description="A few patterns make the whole picture clearer." actions={<label className="select-button date-range"><span>◷</span><select value={range} onChange={event => setRange(event.target.value)}><option>Last 6 months</option><option>This year</option><option>Last 30 days</option></select><ChevronDown size={14} /></label>} />
     <div className="insight-stats">
-      <div className="insight-stat"><span className="insight-stat-icon violet"><Wallet size={17} /></span><small>Total this month</small><strong>{hasData ? money(totalThisMonth) : '—'}</strong>
-        {monthPctChange !== null ? <span className={`stat-sub ${monthPctChange < 0 ? 'good' : ''}`}>{monthPctChange < 0 ? <TrendingDown size={13} /> : <ArrowUpRight size={13} />} {Math.abs(monthPctChange).toFixed(1)}% vs last month</span> : <span className="stat-sub">No prior month data</span>}
+      <div className="insight-stat"><span className="insight-stat-icon violet"><Wallet size={17} /></span><small>{rangeTotalLabel}</small><strong>{hasData ? money(totalInRange) : '—'}</strong>
+        <span className="stat-sub">{billsInRange.length} bill{billsInRange.length !== 1 ? 's' : ''} in selected range</span>
       </div>
-      <div className="insight-stat"><span className="insight-stat-icon cyan"><BarChart3 size={17} /></span><small>Daily average</small><strong>{hasData ? money(dailyAvg) : '—'}</strong><span className="stat-sub">Across {daysInMonth} days</span></div>
-      <div className="insight-stat"><span className="insight-stat-icon amber"><ShoppingBag size={17} /></span><small>Top category</small><strong>{topCategory || '—'}</strong><span className="stat-sub">{topCategory ? `${topCategoryPct}% of your spending` : 'No bills yet'}</span></div>
-      <div className="insight-stat"><span className="insight-stat-icon pink"><Activity size={17} /></span><small>Most active merchant</small><strong>{topMerchant || '—'}</strong><span className="stat-sub">{topMerchant ? `${topMerchantVisits} bill${topMerchantVisits !== 1 ? 's' : ''} this month` : 'No bills this month'}</span></div>
+      <div className="insight-stat"><span className="insight-stat-icon cyan"><BarChart3 size={17} /></span><small>Daily average</small><strong>{hasData ? money(dailyAvg) : '—'}</strong><span className="stat-sub">Across {rangeDays} days</span></div>
+      <div className="insight-stat"><span className="insight-stat-icon amber"><ShoppingBag size={17} /></span><small>Top category</small><strong>{topCategory || '—'}</strong><span className="stat-sub">{topCategory ? `${topCategoryPct}% of your spending` : 'No bills in range'}</span></div>
+      <div className="insight-stat"><span className="insight-stat-icon pink"><Activity size={17} /></span><small>Most active merchant</small><strong>{topMerchant || '—'}</strong><span className="stat-sub">{topMerchant ? `${topMerchantVisits} bill${topMerchantVisits !== 1 ? 's' : ''}` : 'No bills in range'}</span></div>
     </div>
     <div className="insights-chart-grid"><Panel className="trend-panel"><SectionHeading title="Monthly spending" subtitle="Your spend over time" action={<span className="chart-current-label"><i /> Total spend</span>} /><div className="insight-trend-chart"><Suspense fallback={<div className="chart-skeleton" />}><InsightsChart data={chartData} /></Suspense></div></Panel>
-      <Panel className="merchant-chart-panel"><SectionHeading title="Where you shop" subtitle="Top merchants this month" /><div className="merchant-chart">{merchantChartData.length > 0 ? <Suspense fallback={<div className="chart-skeleton" />}><MerchantChart data={merchantChartData} /></Suspense> : <p style={{color:'#6b7280',fontSize:'11px',padding:'24px 0',textAlign:'center'}}>No merchant data for this month yet.</p>}</div></Panel></div>
+      <Panel className="merchant-chart-panel"><SectionHeading title="Where you shop" subtitle={`Top merchants (${range.toLowerCase()})`} /><div className="merchant-chart">{merchantChartData.length > 0 ? <Suspense fallback={<div className="chart-skeleton" />}><MerchantChart data={merchantChartData} /></Suspense> : <p style={{color:'#6b7280',fontSize:'11px',padding:'24px 0',textAlign:'center'}}>No merchant data for this period yet.</p>}</div></Panel></div>
     <div className="insights-bottom-grid"><Panel className="insight-category-panel"><SectionHeading title="Categories" subtitle="The details behind your spending" /><div className="insight-category-list">{categoryChartData.length > 0 ? categoryChartData.map(item => <div className="insight-category-row" key={item.name}><span className="insight-category-name"><i style={{ background: item.color }} />{item.name}</span><span className="category-bar"><i style={{ width: `${Math.round((item.amount / maxCategoryAmt) * 100)}%`, background: item.color }} /></span><span className="insight-category-amount">{money(item.amount)}</span></div>) : <p style={{color:'#6b7280',fontSize:'11px',padding:'16px 0'}}>Scan and save some bills to see your category breakdown.</p>}</div></Panel><div className="insight-right-stack">
       {hasData && monthPctChange !== null && monthPctChange > 10 && <div className="unusual-alert"><span className="alert-icon"><Zap size={17} /></span><div><span className="panel-kicker">A PATTERN TO NOTICE</span><h3>Spending is up this month.</h3><p>{money(totalThisMonth)} this month — {monthPctChange.toFixed(1)}% more than last month ({money(totalLastMonth)}).</p><button onClick={() => setRange('Last 30 days')}>Take a closer look <ArrowRight size={14} /></button></div></div>}
       <div className="insight-note"><span className="insight-note-icon"><Sparkles size={15} /></span><p>{hasData ? <><strong>Your bills, your numbers.</strong> All figures above are computed from your {bills.length} saved bill{bills.length !== 1 ? 's' : ''}. No sample data is used.</> : <><strong>No bills yet.</strong> Scan your first receipt and all insights will update automatically.</>}</p></div>
